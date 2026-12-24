@@ -68,7 +68,10 @@ pub fn groups(s: &dyn SettingsHost) -> Vec<Vec<Page>> {
 /// Like [`groups`], reusing a pre-fetched `plugin_pages` slice.
 pub(crate) fn groups_with(s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta]) -> Vec<Vec<Page>> {
     let client = vec![Page::General, Page::Appearance, Page::Notifications, Page::Shortcuts];
-    let mut server = vec![Page::Providers, Page::Models];
+    let mut server = vec![Page::Models];
+    if is_builtin_page_visible(s, &Page::Providers) {
+        server.insert(0, Page::Providers);
+    }
     if is_builtin_page_visible(s, &Page::Roles) {
         server.push(Page::Roles);
     }
@@ -95,7 +98,6 @@ fn is_builtin_page_visible(s: &dyn SettingsHost, page: &Page) -> bool {
         | Page::Appearance
         | Page::Notifications
         | Page::Shortcuts
-        | Page::Providers
         | Page::Models
         | Page::Extensions
         | Page::Projects
@@ -103,6 +105,7 @@ fn is_builtin_page_visible(s: &dyn SettingsHost, page: &Page) -> bool {
         | Page::Servers
         | Page::Experimental
         | Page::About => true,
+        Page::Providers => !opencode_kit::onebridge_embed(),
         Page::Roles => s.settings().model_roles(),
         Page::Plugin(..) | Page::Project(..) => false,
     }

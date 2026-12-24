@@ -17,6 +17,7 @@ import { ServiceConfig } from "./services/service-config"
 import { RetainedImage } from "./services/retained-image"
 import { ServiceRegistration } from "./services/service-registration"
 import { RemoteTunnel } from "./services/remote-tunnel"
+import { sidecar } from "./services/onebridge"
 import { WebUi } from "./services/web-ui"
 import { databasePath } from "./database-path"
 
@@ -83,9 +84,16 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
       if (options.mode === "service" && process.platform === "win32" && RetainedImage.installed(global.home))
         yield* RetainedImage.retain(global.cache, "service")
       const { start } = yield* Effect.promise(() => import("@opencode/server/process"))
+      const embed = process.env.OPENCODE_EMBED_MODE === "1"
+      const disableShare = process.env.OPENCODE_DISABLE_SHARE === "1"
+      const token = process.env.OPENCODE_EMBED_TOKEN
+      delete process.env.OPENCODE_EMBED_TOKEN
+      if (embed && (!["127.0.0.1", "::1", "localhost"].includes(hostname) || options.mode === "service")) {
+        return yield* Effect.fail(new Error("Embedded mode requires a local foreground server"))
+      }
       const environmentPassword = yield* Env.password
       // Keep the lease credential out of the environment inherited by tools.
-      if (options.mode === "stdio") {
+      if (options.mode === "stdio" || embed) {
         delete process.env.OPENCODE_PASSWORD
         delete process.env.OPENCODE_SERVER_PASSWORD
       }
@@ -97,7 +105,10 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
             : randomBytes(32).toString("base64url")
       if (!password) return yield* Effect.fail(new Error("Missing server password"))
       const instanceID = randomUUID()
-      const transform = yield* WebUi.handler()
+      const cors = options.cors ?? config.cors
+      const transform = yield* WebUi.handler({
+        sidecar: sidecar({ embed, token, password, cors, disableShare }),
+      })
       const remote = { urls: [] as ReadonlyArray<string> }
       const launch = start(
         {
@@ -108,7 +119,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           },
           hostname,
           port,
-          cors: options.cors ?? config.cors,
+          cors,
           password,
           pty: { handoff },
           simulation: truthy(process.env.OPENCODE_SIMULATE),
@@ -132,6 +143,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
             ),
             file: process.env.OPENCODE_CONFIG,
             content: process.env.OPENCODE_CONFIG_CONTENT,
+            disableShare,
           },
           instructions: {
             claude: !(
@@ -231,7 +243,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
       }
       const url = HttpServer.formatAddress(server.address)
       console.log(options.mode === "stdio" ? JSON.stringify({ url }) : `server listening on ${url}`)
-      if (foreground && !environmentPassword) console.log(`server password ${password}`)
+      if (foreground && !embed && !environmentPassword) console.log(`server password ${password}`)
       return yield* options.mode === "service"
         ? server.shutdown
         : options.mode === "stdio"

@@ -352,10 +352,12 @@ impl App {
     /// Opens the dialog on its list, or on `provider`'s sign-in. From Settings it signs in at the
     /// server's default location; from the composer, in the composer's folder.
     pub fn open_connect(&mut self, provider: Option<&str>, from_settings: bool, tx: &mut Tx) {
+        if opencode_kit::onebridge_embed() { return; }
         split::open_connect(self, provider, from_settings, false, tx);
     }
     /// Opens `provider` at its accounts step when it has accounts (`DialogConnectProvider` `accounts: true`, `opencode#66848`).
     pub fn open_connect_accounts(&mut self, provider: &str, from_settings: bool, tx: &mut Tx) {
+        if opencode_kit::onebridge_embed() { return; }
         split::open_connect(self, Some(provider), from_settings, true, tx);
     }
     /// Switches a provider's active credential from outside the Connect dialog (`opencode#66848`).
@@ -533,7 +535,7 @@ impl Feature<App> for ConnectFeature {
             )
             .describe(opencode_i18n::key!("command.provider.connect.description"))
             .slash("connect")
-            .when(App::has_composer),
+            .when(|s| !opencode_kit::onebridge_embed() && s.has_composer()),
         );
         builder.register_overlay(
             dialog_overlay!(OVERLAY_ID, crate::message_nav::JUMP_OVERLAY_ID, SplitOverlay::Connect)

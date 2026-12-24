@@ -1,0 +1,196 @@
+name: OneBridge Sidecar
+
+on:
+  push:
+    tags: ["v*-ob.*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build artifacts only (manual runs never publish)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  HUSKY: "0"
+  OPENCODE_DISABLE_MODELS_FETCH: "1"
+
+jobs:
+  web:
+    if: github.repository == 'Corwin-Code/onebridge-opencode' && (github.event_name == 'workflow_dispatch' || !github.event.deleted)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - id: plan
+        name: Validate source version and release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="v$(node -p "require('./package.json').version")"
+          [[ "$base" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(node -p "require('./package.json').packageManager")" == bun@1.4.4 ]]
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == "$base"-ob.* ]]
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-ob\.[1-9][0-9]*$ ]]
+            version="$GITHUB_REF_NAME"
+          else
+            version="$base-ob.1"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Install the workspace Rust toolchain and matching wasm-bindgen
+        working-directory: packages/desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          cargo install wasm-bindgen-cli --version "=$version" --locked
+      - name: Build Rune Web once for all targets
+        working-directory: packages/desktop
+        shell: pwsh
+        env:
+          CARGO_INCREMENTAL: "0"
+          OPENCODE_WEB_FAST: "1"
+          OPENCODE_RUNE_BUILD_CHANNEL: stable
+          SIDECAR_VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          $env:OPENCODE_VERSION = $env:SIDECAR_VERSION.Substring(1)
+          ./scripts/web.ps1 -NoServe -Out "$env:RUNNER_TEMP/web"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rune-web
+          path: ${{ runner.temp }}/web
+          if-no-files-found: error
+          retention-days: 2
+
+  build:
+    needs: web
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: darwin-arm64
+            asset: opencode-aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: darwin-x64
+            asset: opencode-x86_64-apple-darwin
+          - runner: windows-latest
+            target: windows-x64
+            asset: opencode-x86_64-pc-windows-msvc.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+        with:
+          bun-version: 1.4.4
+          cache: "false"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rune-web
+          path: ${{ runner.temp }}/web
+      - name: Verify runtime and build embedded CLI
+        shell: bash
+        working-directory: packages/cli
+        env:
+          OPENCODE_CHANNEL: onebridge
+          OPENCODE_WEB_DIR: ${{ runner.temp }}/web
+          OPENCODE_TARGET: ${{ matrix.target }}
+          SIDECAR_VERSION: ${{ needs.web.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$(bun --version)" == 1.4.4 ]]
+          bun run typecheck
+          bun test --timeout 35000 test/onebridge.test.ts test/web-ui.test.ts test/serve-port.test.ts test/app-archive.test.ts test/env.test.ts
+          OPENCODE_VERSION="${SIDECAR_VERSION#v}" bun run build --skip-install
+      - name: Smoke-test the native CLI, Web shell, JS and Wasm from the binary
+        working-directory: packages/cli
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ASSET: ${{ matrix.asset }}
+          SIDECAR_VERSION: ${{ needs.web.outputs.version }}
+        run: |
+          set -euo pipefail
+          exe="dist/cli-$TARGET/bin/opencode"
+          if [[ "$TARGET" == windows-x64 ]]; then exe="$exe.exe"; fi
+          "$exe" --version | grep -F "${SIDECAR_VERSION#v}"
+          bun run script/service-smoke.ts
+          mkdir -p ../../out
+          cp "$exe" "../../out/$ASSET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-${{ matrix.target }}
+          path: out/${{ matrix.asset }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+
+  release:
+    needs: [web, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: out
+      - name: Hash final bytes and generate manifest
+        env:
+          SIDECAR_VERSION: ${{ needs.web.outputs.version }}
+        run: node script/onebridge-manifest.mjs out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: onebridge-sidecar
+          path: out/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: [web, release]
+    if: github.repository == 'Corwin-Code/onebridge-opencode' && github.event_name == 'push' && github.ref_type == 'tag' && !inputs.dry_run
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: onebridge-sidecar
+          path: out
+      - name: Publish only the verified tag on this fork
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.web.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" == "$GITHUB_REF_NAME" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" == "$GITHUB_SHA" ]]
+          cd out
+          jq -er --arg v "$TAG" --arg c "$GITHUB_SHA" '
+            select(.version == $v and .commit == $c and .webUiIncluded and (.assets | length) == 3)
+            | .assets[] | "\(.sha256)  \(.name)"' manifest.json | sha256sum --check --strict
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "OneBridge Sidecar $TAG" --notes "Bundled Rune Web UI. Verify each binary against manifest.json." \
+            opencode-aarch64-apple-darwin opencode-x86_64-apple-darwin opencode-x86_64-pc-windows-msvc.exe manifest.json

@@ -196,6 +196,7 @@ impl PickerHost for App {
         rune::Tracked::untracked(&self.plugins).model_budget_left(key)
     }
     fn picker_workspace_header(&self) -> Option<WorkspaceHeaderInfo> {
+        if opencode_kit::onebridge_embed() { return None; }
         let group = opencode_pickers::workspace::console_provider_group(&self.composer_ext.pickers)?;
         let dir = match &*self.route {
             Route::Session { id, .. } => self.session_untracked(id).map(|s| s.directory.as_str()).filter(|d| !d.is_empty()),
@@ -240,6 +241,7 @@ impl PickerHost for App {
     }
 
     fn picker_model_actions(&self) -> Vec<ModelAction> {
+        if opencode_kit::onebridge_embed() { return vec![ModelAction::Manage]; }
         vec![ModelAction::Connect, ModelAction::Manage]
     }
     fn picker_model_action(&mut self, action: ModelAction, tx: &mut Tx) {
@@ -248,6 +250,7 @@ impl PickerHost for App {
         }
     }
     fn picker_open_unpaid(&mut self, tx: &mut Tx) -> bool {
+        if opencode_kit::onebridge_embed() { return false; }
         crate::connect::open_unpaid(self, tx);
         true
     }

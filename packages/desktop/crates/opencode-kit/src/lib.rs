@@ -5,6 +5,21 @@
 #[cfg(target_arch = "wasm32")]
 extern crate ureq_web as ureq;
 
+/// A server-set, non-secret boot flag. Native and standalone Web keep all controls.
+#[cfg(target_arch = "wasm32")]
+pub fn onebridge_embed() -> bool {
+    static EMBEDDED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *EMBEDDED.get_or_init(|| {
+        web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.document_element())
+            .is_some_and(|root| root.has_attribute("data-onebridge-embed"))
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn onebridge_embed() -> bool { false }
+
 pub mod async_task;
 pub mod client;
 #[cfg(not(target_arch = "wasm32"))]

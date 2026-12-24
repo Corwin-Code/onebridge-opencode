@@ -11,5 +11,6 @@ import { AUTH_TOKEN_QUERY } from "./middleware/authorization"
 export const REDACTED_URL_PARAMS = [
   ...UrlParams.CurrentRedactedNames.defaultValue(),
   AUTH_TOKEN_QUERY,
+  "token", // Single-use local embed handshake.
   MACHINE_FILE_TICKET_QUERY,
 ]
