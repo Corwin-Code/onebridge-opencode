@@ -1,17 +1,36 @@
 # OneBridge OpenCode 同步与发布手册
 
-仅在 `Corwin-Code/onebridge-opencode` 工作。这是 `anomalyco/opencode` 的 GitHub 公开原生 Fork，保留完整的基线历史，`upstream` 只读。初次导入原样保留 Fork 继承的稳定标签，`upstream-mirror` 和 `main` 从该标签建立，只有 `main` 包含 OneBridge 规范提交。命令按阶段分开执行。任何检查失败都停在当前阶段，不得强推、移动标签或跳过签名与摘要校验。发布命令仅供获明确授权的发布负责人使用。
+仅在 `Corwin-Code/onebridge-opencode` 工作。这是 `anomalyco/opencode` 的 GitHub 公开原生 Fork，保留完整的基线历史，`upstream` 只读。初次导入原样保留 Fork 继承的稳定标签，`upstream-mirror` 和 `main` 从该标签建立，只有 `main` 包含 OneBridge 规范提交。命令按阶段分开执行。任何检查失败都停在当前阶段，不得强推、移动标签或跳过摘要校验。发布命令仅供获明确授权的发布负责人使用。
 
 ## 初始化记录（2026-12-24）
 
 - 上游为 [anomalyco/opencode](https://github.com/anomalyco/opencode)，默认开发分支 `dev`。首次稳定基线为 [v2.6.7](https://github.com/anomalyco/opencode/releases/tag/v2.6.7)，提交 `e78283a2217c8c7501c5b45a4687ab1781f8e8c2`。不要把 `cli-rs-*-preview.*` 或开发分支头当作正式基线。
-- 根目录 `package.json` 固定 Bun **1.4.4**，本次 `@opencode/sdk` 为 `2.6.7`。主 CLI 位于 [packages/cli](packages/cli/package.json)，[TypeScript 构建脚本](packages/cli/script/build.ts) 通过 `Bun.build` 的 `compile` 生成可执行文件。使用 `--skip-web-ui` 构建无界面的 Sidecar，跳过 Rune Web。上游还提供单独的 Node 构建与 Rust CLI 预览，均不参与此路线。
+- 根目录 `package.json` 固定 Bun **1.4.4**，本次 `@opencode/sdk` 为 `2.6.7`。主 CLI 位于 [packages/cli](packages/cli/package.json)，[TypeScript 构建脚本](packages/cli/script/build.ts) 通过 `Bun.build` 的 `compile` 生成可执行文件。路线 A 先构建 Rune Web，再将其编入三端 CLI。独立的 Rust CLI 预览不参与这条路线。
 - 初始化机器为 macOS arm64。已安装 Git 2.54.0、gh 2.97.0、Node 22.23.1（另有 24.19.0）、npm 10.9.8、Rust/Cargo 1.95.0。当前 PATH 未找到 Bun。上游 [安装动作](.github/actions/setup-bun/action.yml) 选 Node 24，原生依赖安装使用的 node-gyp 要求 Node ≥22。CI 采用 Node 24 和锁定的 Bun 版本。上游 `packages/cli-rs`、`packages/desktop` 分别指定 Rust 1.99.1，属于独立工程。初始化只盘点工具，不安装依赖。
-- 初始导入时关闭了本仓 GitHub Actions。启用之前先隔离继承的部署、机器人和发布任务，核对权限，落地仅从本源码仓的规定标签触发、在独立私有环境构建及分发的 Sidecar 工作流。上游自带的 Release 流程不能代替它。
+- 本仓将原有 28 份工作流原样移至 `.github/upstream-workflows/`，保留源码供比对。仅 [OneBridge Sidecar](.github/workflows/onebridge-sidecar-release.yml) 位于自动执行目录。启用 Actions 前先合并本次 PR。在合并后续上游更新前，检查并移走新引入的工作流。镜像保留原始工作流，勿在镜像或其他上游来源分支打发布标签。
 
-### 禁分享能力的现状
+### 路线 A 的本地接入
 
-在 `v2.6.7` 执行 `git grep -n OPENCODE_DISABLE_SHARE v2.6.7` 只能找到 `turbo.json` 的环境变量声明。[配置定义](packages/schema/src/config.ts) 接受 `share: "disabled"`，但这不证明 CLI 已将环境变量映射到该设置。交付前需在独立 PR 中确认或补齐运行时行为，并用隔离用例验证禁用时不会公开任何会话。
+`v2.6.7` 的 `opencode serve` 同时提供 API 和 Rune Web。独立的 `opencode web` 命令不在该基线中。上游 `/auth/connect/:code` 会由前端兑换并持久化配对凭据，托管模式使用独立的一次性握手。三个变量均默认为关闭状态，作用域仅限子进程。
+
+| 变量 | 行为 |
+|---|---|
+| `OPENCODE_DISABLE_SHARE=1` | 每次加载配置都在最后强制 `share: disabled`，覆盖 `auto`。旧版和带 API 前缀的会话公开请求返回 403。此版 Rune 无原生会话分享按钮，升级时复查新入口及路径。此开关不限制用户工具或插件对外传输文件。 |
+| `OPENCODE_EMBED_MODE=1` | 仅绑定回环地址。网页与 API 均要求有效 Cookie 或 Basic，仅握手例外。缺少凭据返回 401，省略浏览器的 Basic 挑战。保留原有 CSP 并通过 `frame-ancestors` 限制嵌入。Rune 读取无密钥的 HTML 标记，隐藏连接供应商、账户和订阅引导，保留模型选择与管理。 |
+| `OPENCODE_EMBED_TOKEN` | 桌面进程每次启动随机生成至少 32 字节并以 base64url 编码，经子进程环境注入。仅在嵌入模式有效，未配置时只接受 Basic。服务读取后从环境移除，令牌仅能成功兑换一次。 |
+
+桌面端为 Sidecar 分配独立数据目录，通过进程 API 启动。以下命令假定宿主已注入一次性令牌及模型配置。不要把凭据放入命令行、持久化配置、历史、日志或截图。
+
+```bash
+OPENCODE_EMBED_MODE=1 OPENCODE_DISABLE_SHARE=1 \
+  opencode serve --hostname 127.0.0.1 --port 0 \
+  --cors tauri://localhost --cors http://tauri.localhost --cors https://tauri.localhost
+```
+
+1. 读取子进程输出的回环地址。开发时另加 `--cors http://localhost:1420` 等明确父页面来源。仅接受本地 HTTP 回环来源或上述 Tauri 来源，支持 `http://localhost:*` 和 `http://127.0.0.1:*`，优先指定端口。不要使用全局通配符。
+2. 用 `URL.searchParams.set("token", token)` 构造该地址下的 `/auth/embed`，作为 iframe 的首次地址。父页面应设置 `referrerpolicy="no-referrer"`，仅将预期的本地服务列入自身 `frame-src`。响应设置临时 HttpOnly Cookie，携带 `no-store` 和 `no-referrer`，302 到 `/`。不要持久化初始 URL。已完成握手的窗口直接加载 `/`。失去会话时重启 Sidecar 并轮换令牌。
+3. 同站使用 `SameSite=Lax`。跨站 iframe 不发送 Lax Cookie，跨站请求改用 `SameSite=None; Secure; Partitioned`。上线前在目标 WebView 核对回环安全上下文和第三方 Cookie 策略。若宿主阻止此类 Cookie，使用宿主同站回环页面，不能关闭鉴权。Cookie 不按端口隔离，使用独立 WebView 数据存储，勿让该存储访问其他不受信任的本机服务。
+4. 在干净目录验证禁分享、拒绝错误来源、令牌重放被拒、正常 API 读写及模型选择。关闭所有开关时应保留上游行为。
 
 ## 1. 检查远程和获取正式标签
 
@@ -94,76 +113,68 @@ test -z "$(git status --porcelain)"
 
 ## 4. 在隔离目录验收候选提交
 
-先审查锁文件、安装钩子和构建脚本。在与目标架构匹配的干净 runner 或隔离环境执行，每个目标运行一次。示例使用 Bash（Windows 使用 Git Bash）。只允许下载构建依赖，使用合成输入，禁止挂载开发者凭据、工作会话和生产配置。上游构建可能下载 ripgrep 等平台资源。
-
-| `OPENCODE_TARGET` | 构建输出（相对 `packages/cli/dist/`） | 最终交付名 |
-|---|---|---|
-| `darwin-arm64` | `cli-darwin-arm64/bin/opencode` | `opencode-aarch64-apple-darwin` |
-| `darwin-x64` | `cli-darwin-x64/bin/opencode` | `opencode-x86_64-apple-darwin` |
-| `windows-x64` | `cli-windows-x64/bin/opencode.exe` | `opencode-x86_64-pc-windows-msvc.exe` |
+使用独立用户目录和干净的构建节点。只下载构建依赖，禁止挂载开发者密钥或调用真实模型。下列 Bash 命令从当前候选提交导出源码，适用于原生目标（Windows 使用 Git Bash）。需要 Node 24、Bun 1.4.4、PowerShell 7、rustup 和工作区指定的 Rust 工具链。
 
 ```bash
 candidate=$(git rev-parse HEAD)
-sdk=$(git show "$candidate:packages/sdk/package.json" | jq -er .version)
-tag="${base}-ob.1"  # 同一上游基线再次发布时递增末位
 scratch=$(mktemp -d /tmp/onebridge-opencode-build.XXXXXXXX)
 mkdir -p "$scratch/src" "$scratch/home" "$scratch/tmp"
 git archive "$candidate" | tar -xf - -C "$scratch/src"
 (
   cd "$scratch/src"
   export HOME="$scratch/home" TMPDIR="$scratch/tmp" HUSKY=0
-  export TEMP="$TMPDIR" TMP="$TMPDIR"
+  export TMP="$TMPDIR" TEMP="$TMPDIR" BUN_INSTALL_CACHE_DIR="$scratch/bun"
   export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_CACHE_HOME="$HOME/cache"
-  export BUN_INSTALL_CACHE_DIR="$scratch/bun-cache" OPENCODE_DISABLE_SHARE=1
-  export OPENCODE_VERSION="${tag#v}" OPENCODE_CHANNEL=onebridge
-  test "bun@$(bun --version)" = "$(jq -r .packageManager package.json)"
-  node -v
-  target=$(bun -e 'console.log((process.platform === "win32" ? "windows" : process.platform) + "-" + process.arch)')
-  case "$target" in
-    darwin-arm64) asset=opencode-aarch64-apple-darwin ;;
-    darwin-x64) asset=opencode-x86_64-apple-darwin ;;
-    windows-x64) asset=opencode-x86_64-pc-windows-msvc.exe ;;
-    *) echo "Unexpected platform: $target" >&2; exit 1 ;;
-  esac
+  export OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_CHANNEL=onebridge OPENCODE_RUNE_BUILD_CHANNEL=stable
+  export OPENCODE_VERSION="${base#v}-ob.1"
+  test "$(bun --version)" = 1.4.4
+  test "$(node -p "require('./package.json').version")" = "${base#v}"
   bun install --frozen-lockfile
+  (
+    cd packages/desktop
+    rustup toolchain install
+    rustup target add wasm32-unknown-unknown
+    bindgen=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+    cargo install wasm-bindgen-cli --version "=$bindgen" --locked
+    OPENCODE_WEB_FAST=1 pwsh -NoProfile -File scripts/web.ps1 -NoServe
+  )
   cd packages/cli
-  bun run typecheck:tsc
-  bun test test/serve-port.test.ts test/app-archive.test.ts
-  OPENCODE_TARGET="$target" bun run build --skip-web-ui --skip-install
-  exe=opencode
-  if [ "$target" = windows-x64 ]; then exe=opencode.exe; fi
-  cp "dist/cli-$target/bin/$exe" "$scratch/$asset"
-  "$scratch/$asset" --version | grep -F "$OPENCODE_VERSION"
-  "$scratch/$asset" serve --help
+  bun run typecheck
+  bun test --timeout 35000 test/onebridge.test.ts test/web-ui.test.ts test/serve-port.test.ts test/app-archive.test.ts test/env.test.ts
+  bun run build --single --skip-install
+  bun run script/service-smoke.ts
 )
-printf '%s\n' "$candidate" "$sdk" "$scratch"
 ```
 
-在对应平台核对架构、版本、启动与退出，验证仅回环监听、认证、SDK 兼容性及禁分享行为。不要从根目录运行 `bun test`。检查 `OPENCODE_DISABLE_SHARE` 的运行时路径与负向用例，缺少证据时在 PR 里注明，不能把透传变量视为已验证的保护措施。
+在仓库根目录执行下列检查，确认工作流仅剩 OneBridge 的发布入口，新增的上游工作流已隔离。若本仓尚未启用 Actions，提交本地检查结果供审查。保留上游祖先关系，使用合并提交集成，不重写历史。
 
 ```bash
 check_remotes
+test "$(git ls-files '.github/workflows/*')" = .github/workflows/onebridge-sidecar-release.yml
+actionlint .github/workflows/onebridge-sidecar-release.yml
 git diff --check upstream-mirror HEAD
 git push -u origin "HEAD:refs/heads/$sync"
 gh pr create --repo "$repo" --base main --head "$sync" \
-  --title "chore(onebridge): integrate upstream $base" --body-file "${reviewed_report:?set reviewed_report to the approved PR body file}"
-gh pr checks --repo "$repo" "$sync" --watch
+  --title "chore(onebridge): integrate upstream $base" \
+  --body-file "${reviewed_report:?set reviewed_report to the approved PR body file}"
 ```
 
-`reviewed_report` 指向已审查的脱敏报告，包含基线、冲突处理、三端测试、私有补丁和回退点。合并须经审查，优先使用保留历史的 merge commit。后续需要回退时从主干创建修复分支，提交 revert PR，桌面端回锁上一份已验证的清单。禁止改写历史或覆盖旧版本。
+## 5. 公开发版与回读
 
-## 5. 私有发版与回读
+由维护者合并 PR 后开启 GitHub Actions。发布工作流仅在本 Fork 执行。它先生成一份 Rune Web，再用 Bun 1.4.4 在 macOS arm64、macOS x64 和 Windows x64 三台原生运行器上分别编译 CLI。每台执行版本、服务、首页、脚本及 Wasm 冒烟，全部通过后按最终字节生成 `manifest.json`。只有标签发布作业有写权限，使用当前仓库的 `GITHUB_TOKEN`，无需单独录入发布凭据。
 
-仅在私有发布环境和专用工作流就绪、发布授权到位后运行本节。公开的 `origin` 只接收源码和标签。在公开仓创建 Release 或上传 Actions Artifact 都不能保护私有产物。以下以获批的独立私有 GitHub 发布仓为例，`release_repo` 由发布负责人指定，禁止指向本公开仓。初始化不创建发布仓或工作流。仅允许推送形如 `v2.6.7-ob.1` 的新标签触发私有发布。私有工作流须验证事件来源、完整标签格式、源提交和交付仓私有可见性，在源码标签对应的准确提交上重跑三端构建与验收。不得靠上游 `v*`、普通分支推送或手动预览发布。
+手动预验收只上传工作流产物 `onebridge-sidecar`，即使改传 `dry_run=false` 也不会发布。测试版本以当前基线的 `-ob.1` 模拟，按运行编号和提交区分，不能替代正式 Release。
 
 ```bash
 check_remotes
-check_delivery() {
-  [[ "${release_repo:?set the approved private owner/repo}" =~ ^[[:alnum:]_.-]+/[[:alnum:]_.-]+$ ]] || exit 1
-  test "$release_repo" != "$repo"
-  test "$(gh api "repos/$release_repo" --jq '[.private, .permissions.pull]|all')" = true
-}
-check_delivery
+gh workflow run onebridge-sidecar-release.yml --repo "$repo" --ref main -f dry_run=true
+gh run list --repo "$repo" --workflow onebridge-sidecar-release.yml --limit 5
+```
+
+以下只在获明确发版授权后执行。将 `base` 设为已核准的上游标签，同一基线再次交付时递增末位，禁止覆盖旧标签。
+
+```bash
+check_remotes
 test -z "$(git status --porcelain)"
 git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main \
   refs/heads/upstream-mirror:refs/remotes/origin/upstream-mirror
@@ -171,40 +182,37 @@ git switch main
 git merge --ff-only origin/main
 commit=$(git rev-parse HEAD)
 test "$commit" = "$(git rev-parse origin/main)"
-test "$pin" = "$(git rev-parse origin/upstream-mirror)"
-git merge-base --is-ancestor "$pin" "$commit"
-[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-ob\.[1-9][0-9]*$ ]] || exit 1
-test "${tag%-ob.*}" = "$base"
-test "$(git show "$commit:package.json" | jq -er .version)" = "${base#v}"
+test "$(git rev-parse "$base^{commit}")" = "$(git rev-parse origin/upstream-mirror)"
+git merge-base --is-ancestor origin/upstream-mirror "$commit"
+test "v$(node -p "require('./package.json').version")" = "$base"
+test "$(git ls-files '.github/workflows/*')" = .github/workflows/onebridge-sidecar-release.yml
+tag="${base}-ob.1"
 test -z "$(git tag --list "$tag")"
 remote_tags=$(git ls-remote --tags origin "refs/tags/$tag")
 test -z "$remote_tags"
-git tag -a "$tag" "$commit" -m "OneBridge Sidecar $tag"
+git tag "$tag"
 git push origin "refs/tags/$tag"
-test "$(gh api "repos/$repo/commits/$tag" --jq .sha)" = "$commit"
-gh run list --repo "$release_repo" --limit 10
+gh run list --repo "$repo" --workflow onebridge-sidecar-release.yml --limit 5
 ```
 
-确认命中专用标签工作流后，将其运行编号赋给 `run_id`。在干净的 macOS 验收环境回读所有私有资产，按最终文件逐个复算 SHA-256。清单中的 `version` 含前导 `v`，CLI 内嵌的版本值不含该字符。
+从列表确认本次标签和运行编号，设置 `run_id`。发布后核对四份资产、名称、大小与摘要。在独立桌面端 PR 中锁定已验证版本。需要回退时重新使用上一份已验证的清单。
 
 ```bash
-check_delivery
-gh run watch "${run_id:?set run_id to the verified run}" --repo "$release_repo" --exit-status
-gh release view "$tag" --repo "$release_repo" --json tagName,isDraft,assets
+gh run watch "${run_id:?set run_id to the verified run}" --repo "$repo" --exit-status
+gh release view "$tag" --repo "$repo" --json tagName,isDraft,assets
 verify=$(mktemp -d /tmp/onebridge-opencode-verify.XXXXXXXX)
-gh release download "$tag" --repo "$release_repo" --dir "$verify"
-sdk=$(git show "$commit:packages/sdk/package.json" | jq -er .version)
+gh release download "$tag" --repo "$repo" --dir "$verify"
 (
   cd "$verify"
-  jq -e --arg v "$tag" --arg c "$commit" --arg s "$sdk" \
-    '.version==$v and .commit==$c and .sdkVersion==$s and (.sha256 | length)==3' manifest.json
-  for file in opencode-aarch64-apple-darwin opencode-x86_64-apple-darwin opencode-x86_64-pc-windows-msvc.exe; do
+  jq -e --arg v "$tag" --arg u "$base" --arg c "$commit" \
+    '.version==$v and .upstreamTag==$u and .commit==$c and .webUiIncluded==true and (.assets|length)==3' manifest.json
+  for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc; do
+    file="opencode-$target"
+    if [[ "$target" == *-msvc ]]; then file="$file.exe"; fi
     test -s "$file"
-    expected=$(jq -er --arg name "$file" '.sha256[$name]' manifest.json)
-    [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || exit 1
-    test "$expected" = "$(shasum -a 256 "$file" | awk '{print $1}')"
+    test "$file" = "$(jq -er --arg k "$target" '.assets[$k].name' manifest.json)"
+    test "$(wc -c < "$file")" -eq "$(jq -er --arg k "$target" '.assets[$k].size' manifest.json)"
+    test "$(shasum -a 256 "$file" | awk '{print $1}')" = "$(jq -er --arg k "$target" '.assets[$k].sha256' manifest.json)"
   done
 )
 ```
-
-确认标签提交、清单与实际下载内容一致后才能在桌面仓单独提 PR 更新锁定版本。不得将私有仓下载凭据嵌入客户端。

@@ -10,20 +10,20 @@
 - `upstream-mirror` 只指向核验过的上游正式标签提交，只能快进。禁止人工提交、合并提交、变基和强推。无法快进时保留现有指针并报告分叉。
 - `main` 是 OneBridge 稳定集成分支。初始化后从最新 `origin/main` 创建独立特性或同步分支，通过 PR 验证并合入。禁止直接推送、强推、删除或重写共享主干。变基只限尚未发布的工作分支。
 
-## 私有交付
+## Sidecar 公开交付
 
-源码公开，Sidecar 产物私有。只有 `v<upstream_version>-ob.<n>` 标签（如 `v2.6.7-ob.1`）可以触发 OneBridge Sidecar 私有 Release 构建。纯上游标签只留作基线。不得复用上游部署或发布任务。公开仓不得上传私有二进制、清单或可下载的构建产物。私有发布必须在独立受限的发布环境完成。专用工作流及私有交付位置就绪之前禁止创建 OneBridge 发布标签。
+路线 A 由本仓构建内置 Rune Web 的 CLI。只有 `Corwin-Code/onebridge-opencode` 的 `v<upstream_version>-ob.<n>` 标签（如 `v2.6.7-ob.1`）可发布公开 GitHub Release。上游标签只用于确定基线，手动运行只生成测试产物。禁止复用上游部署、通知或发布任务。合并上游后将新增的上游工作流移至 `.github/upstream-workflows/`，复查实际可执行目录。
 
-私有 Release 的四个必备文件如下。
+每次正式交付须提供以下四个文件。
 
 - `opencode-aarch64-apple-darwin`
 - `opencode-x86_64-apple-darwin`
 - `opencode-x86_64-pc-windows-msvc.exe`
-- `manifest.json`，包含 `version`（完整标签）、`commit`（标签解引用后的完整提交号）、`sdkVersion`（同一提交的 `packages/sdk/package.json` 版本）和 `sha256`（按以上三个文件名索引的最终字节摘要，64 位小写十六进制）。改名、签名等处理全部完成后再计算。桌面端校验通过后才能使用。
+- `manifest.json`，含 `version`、`upstreamTag`、`commit`、`webUiIncluded: true` 和按目标三元组索引的 `assets`。每项含 `name`、`size`（字节）和 `sha256`（64 位小写十六进制）。按最终字节计算，桌面端使用前复核。SDK 版本可从同一提交的 `packages/sdk/package.json` 读取。
 
 ## 隐私与测试
 
-- 禁止提交 API Key、Token、真实域名凭据、私钥、私有证书、账单、`docs-local/` 或大型编译产物。敏感配置由授权的运行环境提供。二进制只能进入非公开构建产物与私有 Release。
+- 禁止提交 API Key、Token、真实域名凭据、私钥、私有证书、账单、`docs-local/` 或大型编译产物。敏感配置由授权的运行环境提供。二进制仅作为构建产物和本仓获准发布的 Release 资产交付。
 - 对外提供 `OPENCODE_DISABLE_SHARE=1`。桌面端启动引擎时应显式传入，禁用会话公开分享。交付前验证手动、自动和 API 分享均不能公开私有数据。仅在构建工具中声明变量不能证明运行时已执行。
 - 本地验证仅使用合成数据、独立用户目录和 `/tmp/onebridge-*` 下的沙箱。不得连接日常工具会话、读取个人登录凭据、调用收费模型或连接生产环境。
 
