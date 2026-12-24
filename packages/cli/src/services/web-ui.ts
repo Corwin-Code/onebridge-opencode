@@ -3,11 +3,13 @@ import { Effect, FileSystem } from "effect"
 import { HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { createHash } from "node:crypto"
 import { load, type AssetMap, type BrotliMap } from "../app-assets"
+import type { Sidecar } from "./onebridge"
 
 export const handler = Effect.fn("cli.web-ui.handler")(function* (options?: {
   readonly assets?: AssetMap
   readonly brotli?: BrotliMap
   readonly immutable?: boolean
+  readonly sidecar?: Sidecar
 }) {
   const fileSystem = yield* FileSystem.FileSystem
   const assets = options?.assets
@@ -18,7 +20,8 @@ export const handler = Effect.fn("cli.web-ui.handler")(function* (options?: {
       })
     : yield* Effect.cached(load().pipe(Effect.provideService(FileSystem.FileSystem, fileSystem)))
   const etags = new Map<string, string>()
-  return <E, R>(api: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
+  const policy = options?.sidecar
+  const serve = <E, R>(api: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest
       const url = URL.parse(request.url, "http://localhost")
@@ -36,10 +39,12 @@ export const handler = Effect.fn("cli.web-ui.handler")(function* (options?: {
         )
       return yield* assets.pipe(
         Effect.flatMap((loaded) =>
-          serveUI(request, url, loaded.files, loaded.brotli, loaded.immutable ? etags : undefined),
+          serveUI(request, url, loaded.files, loaded.brotli, loaded.immutable ? etags : undefined, policy?.ancestors),
         ),
       )
     })
+  if (!policy) return serve
+  return <E, R>(api: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) => policy.protect(serve(api))
 })
 
 function serveUI(
@@ -48,6 +53,7 @@ function serveUI(
   assets: AssetMap,
   brotli: BrotliMap | undefined,
   etags: Map<string, string> | undefined,
+  ancestors?: string,
 ) {
   const key = url.pathname.replace(/^\//, "")
   // A browser that takes brotli gets the embedded bytes as they are, so the server decompresses nothing. The HTML stays
@@ -57,19 +63,26 @@ function serveUI(
   if (isStaticAssetPath(key) && requested === undefined)
     return Effect.succeed(HttpServerResponse.empty({ status: 404, headers: { "cache-control": "no-store" } }))
   const name = requested !== undefined ? key : "index.html"
-  const file = requested ?? assets["index.html"]
-  if (file === undefined) return Effect.succeed(HttpServerResponse.empty({ status: 404 }))
+  const source = requested ?? assets["index.html"]
+  if (source === undefined) return Effect.succeed(HttpServerResponse.empty({ status: 404 }))
   if (request.method !== "GET" && request.method !== "HEAD")
     return Effect.succeed(HttpServerResponse.empty({ status: 405 }))
   const html = name === "index.html"
+  const file =
+    html && ancestors
+      ? Buffer.from(source)
+          .toString()
+          .replace(/<html\b/i, '<html data-onebridge-embed="1"')
+      : source
   const etag = etagFor(etags, name, file, encoded !== undefined)
   const headers = {
     "content-type": contentType(name),
     // Rune Web filenames are unhashed (app.js, app_bg.wasm, boot.js), so every response revalidates via ETag.
-    "cache-control": "no-cache",
+    "cache-control": ancestors && html ? "no-store" : "no-cache",
     etag,
     "content-security-policy": html
-      ? cspForHtml(typeof file === "string" ? file : Buffer.from(file).toString())
+      ? cspForHtml(typeof file === "string" ? file : Buffer.from(file).toString()) +
+        (ancestors ? "; frame-ancestors " + ancestors : "")
       : csp(),
     "x-content-type-options": "nosniff",
     ...(!html && brotli?.[name] !== undefined ? { vary: "accept-encoding" } : {}),

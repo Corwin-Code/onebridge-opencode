@@ -136,6 +136,7 @@ pub(crate) fn new_session(s: &App, p: &Pal) -> Option<El> {
 
 /// Nothing connected, and not dismissed in the last 30 days.
 fn visible(s: &App, dir: Option<&str>) -> bool {
+    if opencode_kit::onebridge_embed() { return false; }
     let dismissed = s.kernel.slots.get(&PROVIDER_TIP).read();
     any_connection(s, dir) == Some(false) && s.now_minute_ms() - dismissed >= DISMISSAL_MS
 }

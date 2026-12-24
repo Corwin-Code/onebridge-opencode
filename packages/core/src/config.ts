@@ -86,6 +86,7 @@ export const Options = Schema.Struct({
   claude: Schema.optional(Schema.Boolean),
   file: Schema.optional(Schema.String),
   content: Schema.optional(Schema.String),
+  disableShare: Schema.optional(Schema.Boolean),
   debounce: Schema.optional(Schema.DurationFromString),
 })
 export type Options = typeof Options.Type
@@ -445,6 +446,10 @@ export const layer = (options?: Options) =>
             ...below,
             ...(overlay?.present ? yield* loadDirectory(overlay.path, references).pipe(Effect.orDie) : []),
             ...above,
+            // Applied last on every reload, even when a project requests automatic sharing.
+            ...(options?.disableShare
+              ? [new Document({ type: "document", info: new Info({ share: "disabled" }) })]
+              : []),
           ],
           sources: effective,
           isInput: yield* ConfigWatch.inputs(effective, references),

@@ -210,6 +210,7 @@ function makeRoutes(
         claude: options.config?.claude,
         file: options.config?.file,
         content: options.config?.content,
+        disableShare: options.config?.disableShare,
       }),
     ),
     InstructionDiscovery.node.replace(

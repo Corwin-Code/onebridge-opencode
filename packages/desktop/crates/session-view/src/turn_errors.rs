@@ -346,7 +346,11 @@ enum InlineAction {
     External { label: String, url: String },
 }
 
-fn status_line<S: TimelineHost>(p: &Pal, words: String, actions: Vec<InlineAction>) -> El {
+fn status_line<S: TimelineHost>(p: &Pal, words: String, mut actions: Vec<InlineAction>) -> El {
+    // Keep failure details and model switching, but no subscription or billing links in a managed frame.
+    if opencode_kit::onebridge_embed() {
+        actions.retain(|action| matches!(action, InlineAction::SwitchModel(_)));
+    }
     let line = if actions.is_empty() {
         text(words.clone()).key("words").font(UI).color(p.muted).wrap().w_full()
     } else {

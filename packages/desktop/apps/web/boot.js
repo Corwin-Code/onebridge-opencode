@@ -2,7 +2,7 @@
 // 1. Trailing-slash mount normalization & immediate URL credential stripping (before any storage/UI/locale work).
 // 2. Guarded storage access (works in-memory when localStorage/sessionStorage are disabled).
 // 3. Single validated server target shared with Rust (`app.start(server, token)`).
-// 4. Explicit candidate vs verified credential state machine (zero cookies; preserves working saved tokens).
+// 4. Explicit candidate vs verified credential state machine (standalone mode preserves working saved tokens).
 // 5. Frame-0 `oc-2` theme/skeleton sync, Tier-0 prefetches (`window.opencodeStarted`), streaming Wasm + warming,
 //    quiet SW registration + one-shot `LinkError` self-heal, and `runepanic` recovery.
 
@@ -72,6 +72,7 @@ if (needsSlash) {
 
 const PAGE = JSON.parse(document.querySelector('#page')?.textContent ?? '{}');
 const isPlayground = PAGE.playground === true;
+const embedded = document.documentElement.hasAttribute('data-onebridge-embed');
 let messages = PAGE.en ?? {};
 const say = (key, vars = {}) => (messages[key] ?? PAGE.en?.[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, n) => vars[n] ?? '');
 const statusEl = document.querySelector('#status');
@@ -200,6 +201,7 @@ const authOf = pw => pw?.trim() ? `Basic ${btoa(String.fromCharCode(...new TextE
 // explicit `?server=` values instead of silently falling back to the mount base.
 function resolvePageServer() {
   if (isPlayground) return { kind: 'playground', url: null, explicit: false };
+  if (embedded) return { kind: 'ok', url: location.origin, explicit: false };
   const rawServers = params.getAll('server');
   if (rawServers.length > 0) {
     let resolved = null;
@@ -1356,7 +1358,7 @@ function dispatchSwUpdate(event) {
   return true;
 }
 function registerWebSw() {
-  if (isPlayground || !navigator.serviceWorker) return;
+  if (embedded || isPlayground || !navigator.serviceWorker) return;
   const sw = navigator.serviceWorker;
   let initialController = sw.controller ?? null;
   let activeController = initialController;
@@ -1623,7 +1625,10 @@ if (!needsSlash) {
     startWarming(compiledWasm);
 
     let token = null;
-    if (!isPlayground && pageServer) {
+    if (embedded) {
+      // The HttpOnly session authenticates same-origin reads, without URL or stored credentials.
+      startFirstReads(pageServer, null);
+    } else if (!isPlayground && pageServer) {
       const stored = readStoredToken(pageServer);
       let candidate = null;
       if (initialUrlAuth.pairCode) {
